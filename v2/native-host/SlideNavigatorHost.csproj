@@ -1,0 +1,127 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- ─────────────────────────────────────────────────────────────────────────
+       CORE SETTINGS
+       ───────────────────────────────────────────────────────────────────────── -->
+  <PropertyGroup>
+    <AssemblyName>SlideNavigatorHost</AssemblyName>
+    <RootNamespace>SlideNavigatorHost</RootNamespace>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <LangVersion>12</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+
+    <!-- MUST be "Exe" not "WinExe".
+         WinExe detaches stdin/stdout from the parent process, which breaks
+         the Chrome Native Messaging framing protocol entirely — the browser
+         opens the process but can never send or receive any messages. -->
+    <OutputType>Exe</OutputType>
+
+    <!-- Version — keep in sync with BuildInfo.Version in Program.cs -->
+    <Version>2.0.0</Version>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
+  </PropertyGroup>
+
+  <!-- ─────────────────────────────────────────────────────────────────────────
+       PUBLISH — SELF-CONTAINED SINGLE FILE
+       Command:  dotnet publish -r win-x64 -c Release
+       Output:   publish\SlideNavigatorHost.exe
+       ───────────────────────────────────────────────────────────────────────── -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+
+    <!-- PublishTrimmed MUST be false when using COM interop with EmbedInteropTypes.
+         The IL trimmer cannot see the late-bound COM type resolution paths and
+         silently removes them, causing TypeLoadException at runtime on the first
+         call to any PowerPoint COM method. -->
+    <PublishTrimmed>false</PublishTrimmed>
+
+    <!-- Compress the single-file bundle (~30% size reduction) -->
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+
+    <!-- Bundle the native .NET host bootstrap shim inside the single file -->
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+
+    <!-- Pre-JIT for faster cold-start -->
+    <PublishReadyToRun>true</PublishReadyToRun>
+
+    <PublishDir>publish</PublishDir>
+  </PropertyGroup>
+
+  <!-- ─────────────────────────────────────────────────────────────────────────
+       NUGET PACKAGES
+       ───────────────────────────────────────────────────────────────────────── -->
+  <ItemGroup>
+
+    <!--
+      Microsoft.Office.Interop.PowerPoint  (version 15.0.4420.1017)
+      ──────────────────────────────────────────────────────────────
+      Provides the PowerPoint-specific COM interop types:
+        Application, Presentation, Slides, Slide, Shape, SlideShowWindows,
+        SlideShowView, TimeLine, Effect, SlideShowTransition, PpEntryEffect, etc.
+
+      EmbedInteropTypes=true  — the C# compiler bakes each COM type you USE
+      directly into SlideNavigatorHost.exe.  No separate Office PIA DLL is
+      needed on the end-user machine at runtime.  This is the correct pattern
+      for .NET 8 COM interop via dotnet publish.
+
+      NEVER add a <COMReference> block for this — COMReference invokes the
+      "ResolveComReference" MSBuild task which exists only in the .NET Framework
+      version of MSBuild (inside Visual Studio).  The dotnet CLI uses .NET Core
+      MSBuild which does not have that task → error MSB4803.
+    -->
+    <PackageReference Include="Microsoft.Office.Interop.PowerPoint"
+                      Version="15.0.4420.1017">
+      <EmbedInteropTypes>true</EmbedInteropTypes>
+      <!-- NU1701: safe to suppress — EmbedInteropTypes means this DLL is consumed
+           at compile time only. It is never loaded at runtime, so the .NETFramework
+           vs net8.0 compatibility concern does not apply. -->
+      <NoWarn>NU1701</NoWarn>
+    </PackageReference>
+
+    <!--
+      MicrosoftOfficeCore  (version 15.0.0)
+      ──────────────────────────────────────
+      Provides the Microsoft.Office.Core namespace types that are shared across
+      ALL Office applications:
+        MsoTriState, MsoShapeType, MsoAutoShapeType, MsoZOrderCmd, etc.
+
+      WHY THIS IS A SEPARATE PACKAGE:
+        These types live in office.dll (also known as mso.dll), which is a
+        completely separate DLL from the PowerPoint interop assembly (MSPPT.OLB).
+        NuGet downloads office.dll transitively when you reference the PowerPoint
+        package, but the C# compiler only embeds types from assemblies that are
+        EXPLICITLY listed with EmbedInteropTypes=true.  Without this entry the
+        compiler cannot resolve the namespace Microsoft.Office.Core and reports:
+          CS0234: The type or namespace name 'Core' does not exist in the
+                  namespace 'Microsoft.Office'
+
+      WHY "MicrosoftOfficeCore" AND NOT "office":
+        The package named "office" on NuGet.org only has a version 12.0.0
+        (Office 2007 era).  Using it alongside Microsoft.Office.Interop.PowerPoint
+        15.x would cause type-identity mismatches on the COM enum types.
+        "MicrosoftOfficeCore" version 15.0.0 is the correct version-matched
+        package — same Office 2013/365 PIA release, 1.9 million NuGet downloads,
+        and contains the same office.dll assembly that ships with Office 365.
+
+      WHY THE SAME EmbedInteropTypes=true:
+        Without this flag the compiler still cannot embed the Core types into
+        the output exe.  Both packages must have EmbedInteropTypes=true so the
+        compiler can perform type-equivalence matching at the COM interface level
+        (matching by COM GUID, not by .NET assembly version).
+    -->
+    <PackageReference Include="MicrosoftOfficeCore"
+                      Version="15.0.0">
+      <EmbedInteropTypes>true</EmbedInteropTypes>
+      <!-- NU1701: same reason as above — compile-time only, never loaded at runtime. -->
+      <NoWarn>NU1701</NoWarn>
+    </PackageReference>
+
+  </ItemGroup>
+
+</Project>
