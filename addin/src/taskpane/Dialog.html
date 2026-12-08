@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=Edge" />
+    <title>SlideNavigator Listening</title>
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: 'Segoe UI', Arial, sans-serif;
+        background: #1F4E79;
+        color: #fff;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        overflow: hidden;
+      }
+      .icon { font-size: 32px; margin-bottom: 8px; animation: pulse 1.5s infinite; }
+      @keyframes pulse { 0%,100%{opacity:1;} 50%{opacity:0.4;} }
+      .status { font-size: 13px; font-weight: 600; margin-bottom: 10px; letter-spacing: 0.5px; }
+      .transcript {
+        background: rgba(255,255,255,0.12);
+        border-radius: 6px;
+        padding: 8px 12px;
+        font-size: 11px;
+        font-style: italic;
+        width: 100%;
+        min-height: 36px;
+        max-height: 60px;
+        overflow-y: auto;
+        line-height: 1.5;
+        color: rgba(255,255,255,0.9);
+        word-break: break-word;
+      }
+      .match {
+        margin-top: 8px;
+        background: rgba(255,255,255,0.2);
+        border-radius: 4px;
+        padding: 6px 10px;
+        font-size: 11px;
+        font-weight: 600;
+        width: 100%;
+        min-height: 24px;
+      }
+      .error {
+        background: #C00000;
+        border-radius: 4px;
+        padding: 6px 10px;
+        font-size: 11px;
+        width: 100%;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="icon" id="icon">🎤</div>
+    <div class="status" id="status">Starting...</div>
+    <div class="transcript" id="transcript">Waiting for speech...</div>
+    <div class="match" id="match"></div>
+
+    <script>
+      // ── State ────────────────────────────────────────────────────────────
+      var recognition = null;
+      var accumulated = '';   // rolling window of finalised speech (for TF-IDF context)
+      var MAX_WORDS   = 30;
+      var LANGUAGE    = 'en-US';
+
+      // ── Office init ──────────────────────────────────────────────────────
+      Office.onReady(function() {
+        updateStatus('Listening...');
+        startSpeech();
+      });
+
+      // ── UI helpers ───────────────────────────────────────────────────────
+      function updateStatus(text) { document.getElementById('status').textContent = text; }
+      function updateTranscript(text) {
+        var el = document.getElementById('transcript');
+        el.textContent = text || 'Waiting for speech...';
+      }
+      function updateMatch(text) { document.getElementById('match').textContent = text || ''; }
+      function showError(msg) {
+        document.getElementById('icon').textContent = '⚠️';
+        document.getElementById('icon').style.animation = 'none';
+        updateStatus('Error');
+        var el = document.createElement('div');
+        el.className = 'error';
+        el.textContent = msg;
+        document.body.appendChild(el);
+      }
+
+      // Trims the given text to at most MAX_WORDS words.
+      function trimToWindow(text) {
+        var words = text.trim().split(/\s+/).filter(Boolean);
+        if (words.length > MAX_WORDS) words = words.slice(words.length - MAX_WORDS);
+        return words.join(' ');
+      }
+
+      // ── Speech recognition ───────────────────────────────────────────────
+      function startSpeech() {
+        var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        if (!SR) { showError('Web Speech API not available. Use Edge or Chrome.'); return; }
+
+        recognition = new SR();
+        recognition.continuous    = true;
+        recognition.interimResults = true;
+        recognition.lang          = LANGUAGE;
+
+        recognition.onresult = function(event) {
+          var interim = '';
+          var final   = '';
+
+          for (var i = event.resultIndex; i < event.results.length; i++) {
+            var t = event.results[i][0].transcript;
+            if (event.results[i].isFinal) { final   += t; }
+            else                          { interim  += t; }
+          }
+
+          // ── Interim result ─────────────────────────────────────────────
+          // Two separate values are sent:
+          //   text    = accumulated + current interim (full context for TF-IDF)
+          //   segment = current interim only (for command detection)
+          //
+          // Why separate?  Command detection must only match what the user is
+          // saying RIGHT NOW.  If we used the full accumulated buffer, a command
+          // phrase spoken 20 words ago but still in the window could match
+          // when the user says something completely different — causing the
+          // wrong command to fire.  By checking segment only, each command
+          // detection is scoped to the current utterance.
+          if (interim) {
+            var interimText = trimToWindow(accumulated + ' ' + interim);
+            updateTranscript(interimText);
+            sendTranscript(interimText, interim.trim(), false);
+          }
+
+          // ── Final result ───────────────────────────────────────────────
+          // text    = full updated accumulated (rolling context for TF-IDF)
+          // segment = the just-completed utterance (for command detection)
+          if (final) {
+            var seg = final.trim();
+            accumulated = trimToWindow(accumulated + ' ' + final);
+            updateTranscript(accumulated);
+            sendTranscript(accumulated, seg, true);
+          }
+        };
+
+        recognition.onerror = function(e) {
+          if (e.error === 'no-speech' || e.error === 'aborted') return;
+          showError('Speech error: ' + e.error);
+        };
+
+        // Auto-restart on end (common after silence in some browsers)
+        recognition.onend = function() {
+          try { recognition.start(); } catch(e) {}
+        };
+
+        recognition.start();
+        updateStatus('Listening...');
+      }
+
+      // Sends both the full accumulated text AND the current segment to App.tsx.
+      //   text    — used by TF-IDF slide matching (needs full context)
+      //   segment — used by command detection (must be only the current utterance)
+      function sendTranscript(text, segment, isFinal) {
+        try {
+          Office.context.ui.messageParent(JSON.stringify({
+            type:    'transcript',
+            text:    text,
+            segment: segment,
+            isFinal: isFinal
+          }));
+        } catch(e) {}
+      }
+
+      // ── Receive messages from host ───────────────────────────────────────
+      Office.context.ui.addHandlerAsync(
+        Office.EventType.DialogParentMessageReceived,
+        function(args) {
+          try {
+            var msg = JSON.parse(args.message);
+            if (msg.type === 'match') {
+              updateMatch(msg.slideTitle
+                ? ('→ ' + msg.slideTitle + ' (' + Math.round(msg.confidence * 100) + '%)')
+                : '');
+            }
+            if (msg.type === 'clear') {
+              accumulated = '';
+              updateTranscript('');
+              updateMatch('');
+            }
+          } catch(e) {}
+        }
+      );
+    </script>
+  </body>
+</html>
