@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "SlideNavigator AI Relay",
+  "version": "2.0.0",
+  "description": "Relay between the SlideNavigator AI Office.js add-in and the Native Messaging Host.",
+
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+
+  "permissions": [
+    "nativeMessaging"
+  ],
+
+  "externally_connectable": {
+    "matches": [
+      "https://localhost:3000/*",
+      "https://localhost:3001/*",
+      "https://*.slidenavigatorai.com/*"
+    ]
+  }
+}
